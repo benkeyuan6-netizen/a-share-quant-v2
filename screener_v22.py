@@ -16,6 +16,12 @@ V2.2 规则（2026-12-17 切换）：100 分之上再过四重确认——收盘
 
 原版文件：~/workspace/screener-runs/2026-12-04/screener_v21.py（未改动，留作 12-04 运行记录）。
 本文件是合并后唯一的选股程序，2026-12-04 晚由 screener_v21_sqlite.py 更名而来。
+
+《韭菜修行记》融合（2026-12-19）：①输出当日上涨家数环境标注，
+上涨家数 <1300 标注「环境差慎做」；②退出纪律改为跌破前日最低价即走
+（CSV 含「前日最低价」列）。回测 2026-09-17~12-11，V2.2 合格 406 只次：
+基线 5 天 -1.38%；上涨家数>=1300 组 -1.09%（<1300 组 -1.64%）；
+跌破前日最低退出 -0.49%（原跌破10日线或-5% 为 -1.30%）。仍未转正。
 """
 import argparse
 import json
@@ -95,6 +101,8 @@ def _score_frame(code, name, d):
         "回调涨幅%": round(pull_gain * 100, 2),
         "回调量比": round(vol_ratio, 3), "启动放量倍数": round(expansion, 2),
         "20日涨幅%": round(gain20 * 100, 2), "距20日高点%": round(from_high20 * 100, 2),
+        "当日涨跌幅%": round(float(c.iloc[-1] / c.iloc[-2] - 1) * 100, 2) if len(c) >= 2 else 0.0,
+        "前日最低价": round(float(d["low"].iloc[-2]), 2) if len(d) >= 2 else round(price, 2),
         "V2.2合格": v22,
     }, None
 
@@ -142,8 +150,21 @@ def run(limit, output, pause, source="sqlite", db=DB_DEFAULT):
     if not data.empty:
         data = data.sort_values(["评分", "启动放量倍数"], ascending=[False, False])
     data.to_csv(out, index=False, encoding="utf-8-sig")
+    # 《韭菜修行记》融合（2026-12-19 鱼批准）：当日上涨家数环境标注。
+    # 回测 2026-09-17~12-11：上涨家数>=1300 组 5 天 -1.09%/胜率38%，
+    # <1300 组 -1.64%/28%；退出纪律改为跌破前日最低价即走（5 天 -0.49%，
+    # 优于跌破10日线或-5% 的 -1.30%）。仍未转正，只claim相对改善。
+    breadth = {}
+    if not data.empty and "当日涨跌幅%" in data.columns:
+        latest = data["日期"].max()
+        day = data[data["日期"] == latest]
+        adv = int((day["当日涨跌幅%"] > 0).sum())
+        breadth = {"日期": str(latest), "扫描家数": int(len(day)), "上涨家数": adv,
+                   "环境标注": "环境差慎做（上涨家数<1300）" if adv < 1300 else "环境正常",
+                   "退出纪律": "有效期1-3天；跌破前日最低价即走"}
     report = {"运行时间": datetime.now().isoformat(timespec="seconds"),
               "数据源": source, "计划扫描": total, "成功读取": len(rows), "异常数": len(errors),
+              "市场环境": breadth,
               "错误样本": errors[:30], "结果文件": str(out),
               "说明": "技术初筛，非交易建议；成功读取不等于数据为最新交易日"}
     out.with_suffix(".status.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
