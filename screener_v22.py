@@ -22,6 +22,11 @@ V2.2 规则（2026-12-17 切换）：100 分之上再过四重确认——收盘
 （CSV 含「前日最低价」列）。回测 2026-09-17~12-11，V2.2 合格 406 只次：
 基线 5 天 -1.38%；上涨家数>=1300 组 -1.09%（<1300 组 -1.64%）；
 跌破前日最低退出 -0.49%（原跌破10日线或-5% 为 -1.30%）。仍未转正。
+
+《市值沉浮》《逐利天机》融合（2026-12-19）：①上涨家数 >2200 标注
+「过热慎追」（回测 1300-2200 组 5 天 -0.72%，>2200 组 -1.77%）；
+②退出叠加涨5%止盈（CSV 含「止盈价(+5%)」列；上涨>=1300 子集
+跌破前日低+涨5%止盈 -0.30%，单跌破前日低 -0.56%）。仍未转正。
 """
 import argparse
 import json
@@ -103,6 +108,7 @@ def _score_frame(code, name, d):
         "20日涨幅%": round(gain20 * 100, 2), "距20日高点%": round(from_high20 * 100, 2),
         "当日涨跌幅%": round(float(c.iloc[-1] / c.iloc[-2] - 1) * 100, 2) if len(c) >= 2 else 0.0,
         "前日最低价": round(float(d["low"].iloc[-2]), 2) if len(d) >= 2 else round(price, 2),
+        "止盈价(+5%)": round(price * 1.05, 2),
         "V2.2合格": v22,
     }, None
 
@@ -160,8 +166,9 @@ def run(limit, output, pause, source="sqlite", db=DB_DEFAULT):
         day = data[data["日期"] == latest]
         adv = int((day["当日涨跌幅%"] > 0).sum())
         breadth = {"日期": str(latest), "扫描家数": int(len(day)), "上涨家数": adv,
-                   "环境标注": "环境差慎做（上涨家数<1300）" if adv < 1300 else "环境正常",
-                   "退出纪律": "有效期1-3天；跌破前日最低价即走"}
+                   "环境标注": ("环境差慎做（上涨家数<1300）" if adv < 1300 else
+                        "过热慎追（上涨家数>2200）" if adv > 2200 else "环境正常"),
+                   "退出纪律": "有效期1-3天；跌破前日最低价即走；涨5%止盈"}
     report = {"运行时间": datetime.now().isoformat(timespec="seconds"),
               "数据源": source, "计划扫描": total, "成功读取": len(rows), "异常数": len(errors),
               "市场环境": breadth,
