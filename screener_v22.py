@@ -30,6 +30,14 @@ V2.2 规则（2026-12-17 切换）：100 分之上再过四重确认——收盘
 收盘已跌破前日最低价的票在 CSV「已跌破前日低」列标注（2026-12-19
 鱼批准，只标注不剔除；回测该组 26 只次 5 天 -2.56%/胜率27%，
 未跌破组 380 只次 -1.30%）。
+
+强势股笔记融合（2026-12-30 鱼拍板，先回测后融合）：①多头排列
+（MA5>MA10>MA20）与收盘不破 MA10 在合格票中必然满足（467/467），
+CSV 明示「多头排列」「不破MA10」列；②大盘跌日抗跌标注（扫描池
+等权平均作大盘代理，代理<0 时个股涨幅>代理一半标抗跌否则未抗跌，
+代理>=0 不标，只标注不剔除；回测抗跌组 5 日 -0.87% vs 未抗跌
+-1.44%，少亏未转正）；③量价齐升近3日口径回测更差，不硬过滤，
+只作盘中盯盘提醒。详见 annotate_results。
 """
 import argparse
 import json
@@ -117,6 +125,43 @@ def _score_frame(code, name, d):
     }, None
 
 
+def annotate_results(data):
+    """强势股笔记融合（2026-12-30 鱼拍板，回测见 yu-stock-notes/backtest-2026-12-30.md）：
+    ①多头排列（MA5>MA10>MA20）与收盘不破 MA10 在 V2.2 合格票中必然满足
+    （467/467 全过），CSV 明示「多头排列」「不破MA10」两列，不改变选股；
+    ②大盘跌日抗跌标注：扫描池当日涨跌幅等权平均作大盘代理，代理<0 时
+    个股当日涨幅>代理一半标「抗跌」、否则「未抗跌」，代理>=0 不标（空）。
+    只标注不剔除（回测抗跌组 5 日 -0.87% vs 未抗跌 -1.44%，少亏未转正）。
+    ③量价齐升近3日口径回测更差，不硬过滤，只作盘中盯盘提醒。
+    返回 (data, 市场环境 dict)。"""
+    breadth = {}
+    if data.empty or "当日涨跌幅%" not in data.columns:
+        return data, breadth
+    data = data.copy()
+    data["多头排列"] = data["均线多头"].astype(bool)
+    data["不破MA10"] = data["收盘价"] >= data["10日均线"]
+    latest = data["日期"].max()
+    day_mask = data["日期"] == latest
+    day = data[day_mask]
+    adv = int((day["当日涨跌幅%"] > 0).sum())
+    pool_mean = float(day["当日涨跌幅%"].mean())
+    if pool_mean < 0:
+        data["抗跌标注"] = ""
+        data.loc[day_mask, "抗跌标注"] = [
+            "抗跌" if x > pool_mean / 2 else "未抗跌"
+            for x in day["当日涨跌幅%"]]
+    else:
+        data["抗跌标注"] = ""
+    breadth = {"日期": str(latest), "扫描家数": int(len(day)), "上涨家数": adv,
+               "环境标注": ("环境差慎做（上涨家数<1300）" if adv < 1300 else
+                    "过热慎追（上涨家数>2200）" if adv > 2200 else "环境正常"),
+               "扫描池等权涨跌幅%": round(pool_mean, 2),
+               "抗跌标注口径": ("大盘代理(扫描池等权)<0时个股涨幅>代理一半标抗跌否则未抗跌；代理>=0不标；只标注不剔除"
+                            if pool_mean < 0 else "大盘代理(扫描池等权)>=0，今日不标抗跌"),
+               "退出纪律": "有效期1-3天；跌破前日最低价即走；涨5%止盈"}
+    return data, breadth
+
+
 def score_one(code, name, layer=None):
     if layer is not None:
         d = layer.get_ohlcv(code)
@@ -159,20 +204,9 @@ def run(limit, output, pause, source="sqlite", db=DB_DEFAULT):
     data = pd.DataFrame(rows)
     if not data.empty:
         data = data.sort_values(["评分", "启动放量倍数"], ascending=[False, False])
+    data, breadth = annotate_results(data)
     data.to_csv(out, index=False, encoding="utf-8-sig")
-    # 《韭菜修行记》融合（2026-12-19 鱼批准）：当日上涨家数环境标注。
-    # 回测 2026-09-17~12-11：上涨家数>=1300 组 5 天 -1.09%/胜率38%，
-    # <1300 组 -1.64%/28%；退出纪律改为跌破前日最低价即走（5 天 -0.49%，
-    # 优于跌破10日线或-5% 的 -1.30%）。仍未转正，只claim相对改善。
-    breadth = {}
-    if not data.empty and "当日涨跌幅%" in data.columns:
-        latest = data["日期"].max()
-        day = data[data["日期"] == latest]
-        adv = int((day["当日涨跌幅%"] > 0).sum())
-        breadth = {"日期": str(latest), "扫描家数": int(len(day)), "上涨家数": adv,
-                   "环境标注": ("环境差慎做（上涨家数<1300）" if adv < 1300 else
-                        "过热慎追（上涨家数>2200）" if adv > 2200 else "环境正常"),
-                   "退出纪律": "有效期1-3天；跌破前日最低价即走；涨5%止盈"}
+    # 市场环境/抗跌标注见 annotate_results（融合出处见其 docstring）。
     report = {"运行时间": datetime.now().isoformat(timespec="seconds"),
               "数据源": source, "计划扫描": total, "成功读取": len(rows), "异常数": len(errors),
               "市场环境": breadth,
